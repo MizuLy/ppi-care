@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { fetchDatasets, fetchStats } from "../../api/admin";
+import { fetchAiUsage, fetchDatasets, fetchStats } from "../../api/admin";
 import { DATASETS } from "./datasets";
 
 const when = (date) => (date ? `Last change ${new Date(date).toLocaleDateString()}` : "Nothing imported yet");
@@ -44,6 +44,7 @@ function Card({ to, title, total, note, updatedAt, children }) {
 export default function Overview({ onError }) {
   const [stats, setStats] = useState(null);
   const [datasets, setDatasets] = useState([]);
+  const [aiUsage, setAiUsage] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -58,6 +59,7 @@ export default function Overview({ onError }) {
         onError(e);
         setError(e.message);
       });
+    fetchAiUsage().then((s) => active && setAiUsage(s)).catch(() => {});
     return () => {
       active = false;
     };
@@ -90,6 +92,20 @@ export default function Overview({ onError }) {
           </Link>
         ))}
       </div>
+      {aiUsage && (
+        <article className="space-y-2 rounded-[28px] bg-white p-5 md:col-span-2">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <p className="font-display text-lg font-bold">AutoDoctor AI today</p>
+              <p className="text-sm text-muted">Internal estimate from Gemini token usage</p>
+            </div>
+            <p className="font-display text-4xl font-extrabold">${aiUsage.estimatedUsd.toFixed(2)}</p>
+          </div>
+          <p className="text-sm text-muted">
+            {aiUsage.requests} user {aiUsage.requests === 1 ? "request" : "requests"} · {aiUsage.calls} Gemini calls · {aiUsage.totalTokens.toLocaleString()} tokens
+          </p>
+        </article>
+      )}
     </div>
   );
 }

@@ -1,6 +1,8 @@
 const { GoogleGenAI, Type } = require("@google/genai");
+const { randomUUID } = require("crypto");
 const { prisma } = require("../../libs/prisma");
 const { isEvName } = require("./ev");
+const { recordUsage } = require("./ai-usage.service");
 
 const MODEL = "gemini-2.5-flash";
 const ORDER = ["MINOR", "MODERATE", "MAJOR"];
@@ -190,7 +192,7 @@ ${researchReport}
 
 Return the required JSON. line_items must contain the identifiable parts or repair operations, with low and high USD values. The total range must cover those items unless min_usd and max_usd are 0 because no honest price is available. overcharge_above_usd is a cautious upper warning, not a quote; use 0 when min_usd and max_usd are 0.`;
 
-const generateStructured = async (contents, schema) => {
+const generateStructured = async (contents, schema, usage) => {
   const response = await client().models.generateContent({
     model: MODEL,
     contents,
@@ -201,6 +203,7 @@ const generateStructured = async (contents, schema) => {
       temperature: 0.2,
     },
   });
+  if (usage) await recordUsage({ ...usage, model: MODEL, response });
   return parseJson(response);
 };
 
@@ -250,7 +253,7 @@ const priceFromLevels = (levels, severity) => {
 // returns { notCar }, { notPriced }, { writeOff, diagnosis } or { diagnosis, price }.
 // price.levels lists every severity so the page can switch level without another AI call.
 // Throws Error("bad-model-output") on junk.
-const diagnose = async ({ text, image, car }) => {
+const diagnose = async ({ text, image, car, requestId = randomUUID() }) => {
   const rows = await prisma.repairBenchmark.findMany({ orderBy: { id: "asc" } });
   const parts = [{ text: buildPrompt(uniqueRepairs(rows)) }];
   if (car) parts.push({ text: `The driver picked this car from a list, so trust it: ${car}` });
@@ -266,6 +269,7 @@ const diagnose = async ({ text, image, car }) => {
       temperature: 0.2,
     },
   });
+  await recordUsage({ requestId, stage: "diagnose", model: MODEL, response: res });
 
   let out;
   try {
@@ -312,7 +316,7 @@ const diagnose = async ({ text, image, car }) => {
   return { diagnosis, price };
 };
 
-const chat = async ({ message, history = [], images = [], car }) => {
+const chat = async ({ message, history = [], images = [], car, requestId = randomUUID() }) => {
   const rows = await prisma.repairBenchmark.findMany({ orderBy: { id: "asc" } });
   const prior = history
     .slice(-12)
@@ -323,7 +327,10 @@ const chat = async ({ message, history = [], images = [], car }) => {
   }));
   parts.push({ text: analyzePrompt(prior, car, message, uniqueRepairs(rows)) });
 
-  const rawAnalysis = await generateStructured([{ role: "user", parts }], jsonSchema);
+  const rawAnalysis = await generateStructured([{ role: "user", parts }], jsonSchema, {
+    requestId,
+    stage: "analysis",
+  });
   if (!rawAnalysis.is_car_related) {
     return {
       chat: true,
@@ -344,8 +351,12 @@ const chat = async ({ message, history = [], images = [], car }) => {
         temperature: 0.2,
       },
     });
+    await recordUsage({ requestId, stage: "research", model: MODEL, response, groundedSearch: true });
     grounding = groundingSources(response);
-    researched = await generateStructured(researchExtractPrompt(analysis, response.text), researchSchema);
+    researched = await generateStructured(researchExtractPrompt(analysis, response.text), researchSchema, {
+      requestId,
+      stage: "extraction",
+    });
   } catch (error) {
     console.error("price research failed:", error.message);
   }

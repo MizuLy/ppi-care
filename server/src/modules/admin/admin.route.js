@@ -7,6 +7,7 @@ const { prisma } = require("../../libs/prisma");
 const { signIn, signOut, sameSiteOnly, requireAdmin } = require("./auth");
 const stations = require("./stations.service");
 const carData = require("./autodoctor-data");
+const aiUsage = require("../autodoctor/ai-usage.service");
 
 const router = express.Router();
 router.use(cookieParser(), sameSiteOnly);
@@ -45,6 +46,7 @@ router.use(requireAdmin);
 
 router.get("/me", (req, res) => res.json({ email: req.admin.email }));
 router.get("/stats", async (req, res) => res.json(await stations.stats()));
+router.get("/ai-usage", async (req, res) => res.json(await aiUsage.summary()));
 
 const upload = multer({
   storage: multer.memoryStorage(),

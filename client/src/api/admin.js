@@ -24,6 +24,7 @@ export const me = () => getJson("/me");
 export const login = (email, password) => getJson("/login", { method: "POST", json: { email, password } });
 export const logout = () => getJson("/logout", { method: "POST" });
 export const fetchStats = () => getJson("/stats");
+export const fetchAiUsage = () => getJson("/ai-usage");
 export const listStations = (kind) => getJson(`/${kind}`);
 export const saveStation = (kind, { id, ...body }) =>
   getJson(id ? `/${kind}/${id}` : `/${kind}`, { method: id ? "PUT" : "POST", json: body });

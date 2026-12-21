@@ -2,6 +2,7 @@ const { listModels, carValue, hasModel } = require("./autodoctor.service");
 const { diagnose, chat } = require("./repair.service");
 const { nearestGarages } = require("./garage.service");
 const { listRepairs, quickCheck } = require("./repair-catalog.service");
+const { randomUUID } = require("crypto");
 
 const PHNOM_PENH = { lat: 11.5564, lng: 104.9282 };
 
@@ -49,6 +50,7 @@ const diagnoseHandler = async (req, res) => {
     result = await diagnose({
       text,
       car,
+      requestId: randomUUID(),
       image: file && { buffer: file.buffer, mimeType: file.mimetype },
     });
   } catch (e) {
@@ -90,6 +92,7 @@ const chatHandler = async (req, res) => {
       message,
       history,
       car,
+      requestId: randomUUID(),
       images: images.map((file) => ({ buffer: file.buffer, mimeType: file.mimetype })),
     });
   } catch (e) {
