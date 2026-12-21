@@ -112,12 +112,12 @@ export default function DatasetAdmin({ set, onError }) {
           <span className="text-xs text-muted">Showing {rows.length}{stats?.total > rows.length ? ` of ${stats.total}` : ""}</span>
         </div>
         <div className="max-h-[28rem] overflow-auto">
-          <table className="min-w-[960px] table-auto text-left text-xs">
+          <table className="min-w-full table-auto text-left text-xs">
             <thead className="sticky top-0 bg-white text-muted">
               <tr>{info.headers.map((header) => <th key={header} className="whitespace-nowrap border-b border-line px-3 py-2 font-semibold">{header}</th>)}</tr>
             </thead>
             <tbody>
-              {rows.map((row, index) => <tr key={row.id || `${row.name}-${index}`} className="border-b border-line align-top last:border-0">{info.headers.map((header) => <td key={header} className="max-w-64 whitespace-normal break-words px-3 py-2 leading-relaxed">{String(cell(row[header])).slice(0, 180)}</td>)}</tr>)}
+              {rows.map((row, index) => <tr key={row.id || `${row.name}-${index}`} className="border-b border-line align-top last:border-0">{info.headers.map((header) => <td key={header} className="max-w-64 whitespace-normal break-words px-3 py-2 leading-relaxed [overflow-wrap:anywhere]">{String(cell(row[header])).slice(0, 180)}</td>)}</tr>)}
               {!rows.length && <tr><td colSpan={info.headers.length} className="px-3 py-6 text-center text-muted">No rows found.</td></tr>}
             </tbody>
           </table>
