@@ -67,8 +67,10 @@ const uploadPhoto = (req, res, next) =>
       .json({ error: tooBig ? "Photo must be under 5 MB" : "Could not read the photo" });
   });
 
-const uploadChatPhotos = (req, res, next) =>
+const uploadChatPhotos = (req, res, next) => {
+  const startedAt = performance.now();
   uploadPhotos(req, res, (err) => {
+    req.chatUploadMs = Math.round(performance.now() - startedAt);
     if (!err) return next();
     const tooBig = err.code === "LIMIT_FILE_SIZE";
     const tooMany = err.code === "LIMIT_UNEXPECTED_FILE";
@@ -76,6 +78,7 @@ const uploadChatPhotos = (req, res, next) =>
       error: tooBig ? "Each photo must be under 5 MB" : tooMany ? "Send up to 3 photos at a time" : "Could not read the photos",
     });
   });
+};
 
 router.get("/car-models", carModelsHandler);
 router.get("/car-value", carValueHandler);

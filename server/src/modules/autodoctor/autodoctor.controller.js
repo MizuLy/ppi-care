@@ -68,6 +68,8 @@ const diagnoseHandler = async (req, res) => {
 };
 
 const chatHandler = async (req, res) => {
+  const requestId = randomUUID();
+  const parseStartedAt = performance.now();
   const message = String(req.body?.message || "").trim().slice(0, 1000);
   const car = String(req.body?.car || "").trim().slice(0, 80);
   let history = [];
@@ -85,6 +87,13 @@ const chatHandler = async (req, res) => {
   if (!message && !images.length && !history.length) {
     return res.status(400).json({ error: "Send a photo or message first" });
   }
+  const imagePrepMs = Math.max(0, Number(req.body?.imagePrepMs) || 0);
+  console.info(`[chat ${requestId}] request parse=${Math.round(performance.now() - parseStartedAt)}ms upload=${req.chatUploadMs || 0}ms image prep/resize=${imagePrepMs}ms`);
+
+  res.status(200);
+  res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  res.flushHeaders?.();
+  const sendEvent = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
   let result;
   try {
@@ -92,16 +101,31 @@ const chatHandler = async (req, res) => {
       message,
       history,
       car,
-      requestId: randomUUID(),
+      requestId,
+      onProgress: (phase) => sendEvent("progress", { phase }),
       images: images.map((file) => ({ buffer: file.buffer, mimeType: file.mimetype })),
     });
   } catch (e) {
     if (e.message !== "bad-model-output") console.error("chat failed:", e.message);
-    return res.status(502).json({ error: "AutoDoctor could not answer right now. Please try again." });
+    sendEvent("error", { error: "AutoDoctor could not answer right now. Please try again." });
+    return res.end();
   }
-  if (result.outOfScope) return res.json(result);
-  if (result.priceUnavailable) return res.json(result);
-  res.json({ ...result, garages: await nearestGarages(parseWhere(req.body).lat, parseWhere(req.body).lng, result.diagnosis.isEv) });
+  if (!result.outOfScope && !result.priceUnavailable) {
+    const dbStartedAt = performance.now();
+    const where = parseWhere(req.body);
+    try {
+      result = { ...result, garages: await nearestGarages(where.lat, where.lng, result.diagnosis.isEv) };
+    } catch (e) {
+      console.error(`[chat ${requestId}] garage lookup failed: ${e.message}`);
+      result = { ...result, garages: [] };
+    }
+    console.info(`[chat ${requestId}] db garages=${Math.round(performance.now() - dbStartedAt)}ms`);
+  }
+  const serializeStartedAt = performance.now();
+  const payload = JSON.stringify(result);
+  console.info(`[chat ${requestId}] response serialization=${Math.round(performance.now() - serializeStartedAt)}ms bytes=${Buffer.byteLength(payload)}`);
+  res.write(`event: result\ndata: ${payload}\n\n`);
+  res.end();
 };
 
 const repairsHandler = async (req, res) => {

@@ -46,7 +46,17 @@ export default function RepairCheckTab({ pos }) {
       { role: "user", text: userText, images: photos.map((photo) => URL.createObjectURL(photo)) },
       ...progress.map((status) => ({ role: "assistant", text: status, pending: true })),
     ]);
-    run(() => chatRepair({ message: text, photos, history: messages, pos, car: carName }));
+    run(() => chatRepair({
+      message: text,
+      photos,
+      history: messages,
+      pos,
+      car: carName,
+      onProgress: (phase) => setMessages((items) => [
+        ...items.filter((item) => !item.pending),
+        { role: "assistant", text: phase, pending: true },
+      ]),
+    }));
   };
 
   const pick = (selectedCar, repair) => {

@@ -128,6 +128,31 @@ const parseJson = (response) => {
   }
 };
 
+const generateStream = async (params, requestId, stage) => {
+  const startedAt = performance.now();
+  let firstByteAt = null;
+  let output = "";
+  let candidates = [];
+  let groundingMetadata;
+  let usageMetadata;
+  const stream = await client().models.generateContentStream(params);
+  for await (const chunk of stream) {
+    firstByteAt ??= performance.now();
+    output += chunk.text || "";
+    if (chunk.candidates?.length) candidates = chunk.candidates;
+    groundingMetadata = chunk.candidates?.[0]?.groundingMetadata
+      || chunk.candidates?.[0]?.grounding_metadata
+      || groundingMetadata;
+    if (chunk.usageMetadata) usageMetadata = chunk.usageMetadata;
+  }
+  const finishedAt = performance.now();
+  console.info(`[chat ${requestId}] vertex ${stage} ttfb=${firstByteAt ? Math.round(firstByteAt - startedAt) : "n/a"}ms total=${Math.round(finishedAt - startedAt)}ms`);
+  if (groundingMetadata && candidates[0]) {
+    candidates[0] = { ...candidates[0], groundingMetadata };
+  }
+  return { text: output, candidates, usageMetadata };
+};
+
 const groundingSources = (response) => {
   const metadata = response.candidates?.[0]?.groundingMetadata || response.candidates?.[0]?.grounding_metadata;
   const chunks = metadata?.groundingChunks || metadata?.grounding_chunks || [];
@@ -193,7 +218,7 @@ ${researchReport}
 Return the required JSON. line_items must contain the identifiable parts or repair operations, with low and high USD values. The total range must cover those items unless min_usd and max_usd are 0 because no honest price is available. overcharge_above_usd is a cautious upper warning, not a quote; use 0 when min_usd and max_usd are 0.`;
 
 const generateStructured = async (contents, schema, usage) => {
-  const response = await client().models.generateContent({
+  const params = {
     model: MODEL,
     contents,
     config: {
@@ -201,8 +226,12 @@ const generateStructured = async (contents, schema, usage) => {
       responseMimeType: "application/json",
       responseSchema: schema,
       temperature: 0.2,
+      ...(usage?.stage === "analysis" ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
     },
-  });
+  };
+  const response = usage?.requestId
+    ? await generateStream(params, usage.requestId, usage.stage)
+    : await client().models.generateContent(params);
   if (usage) await recordUsage({ ...usage, model: MODEL, response });
   return parseJson(response);
 };
@@ -248,6 +277,20 @@ const priceFromLevels = (levels, severity) => {
     source: "benchmark",
     placeholder: levels.some((l) => l.placeholder),
   };
+};
+
+const repairTokens = (value) => String(value || "")
+  .toLowerCase()
+  .replace(/[^a-z0-9]+/g, " ")
+  .split(/\s+/)
+  .filter((word) => word.length > 3 && !["replace", "replacement", "repair", "paint", "damage", "labor", "work"].includes(word));
+
+const hasMatchingBenchmark = (analysis, rows) => {
+  const issue = [analysis.issue, ...analysis.repairs.flatMap((item) => [item.part, item.operation]), ...analysis.parts.map((item) => item.name)].join(" ").toLowerCase();
+  return rows.some((row) => {
+    const tokens = [...new Set(repairTokens(row.repair))];
+    return tokens.length >= 2 && tokens.filter((token) => issue.includes(token)).length >= Math.max(2, Math.ceil(tokens.length * 0.6));
+  });
 };
 
 // returns { notCar }, { notPriced }, { writeOff, diagnosis } or { diagnosis, price }.
@@ -316,17 +359,22 @@ const diagnose = async ({ text, image, car, requestId = randomUUID() }) => {
   return { diagnosis, price };
 };
 
-const chat = async ({ message, history = [], images = [], car, requestId = randomUUID() }) => {
+const chat = async ({ message, history = [], images = [], car, requestId = randomUUID(), onProgress }) => {
+  const dbStartedAt = performance.now();
   const rows = await prisma.repairBenchmark.findMany({ orderBy: { id: "asc" } });
+  console.info(`[chat ${requestId}] db benchmarks=${Math.round(performance.now() - dbStartedAt)}ms`);
   const prior = history
     .slice(-12)
     .map((item) => `${item.role === "assistant" ? "AutoDoctor" : "Driver"}: ${text(item.text)}`)
     .join("\n");
+  const imagePrepStartedAt = performance.now();
   const parts = images.map((image) => ({
     inlineData: { data: image.buffer.toString("base64"), mimeType: image.mimeType },
   }));
   parts.push({ text: analyzePrompt(prior, car, message, uniqueRepairs(rows)) });
+  console.info(`[chat ${requestId}] image encode=${Math.round(performance.now() - imagePrepStartedAt)}ms`);
 
+  onProgress?.("Analyzing photo and message…");
   const rawAnalysis = await generateStructured([{ role: "user", parts }], jsonSchema, {
     requestId,
     stage: "analysis",
@@ -341,29 +389,39 @@ const chat = async ({ message, history = [], images = [], car, requestId = rando
   const analysis = cleanAnalysis(rawAnalysis, car);
   let researched;
   let grounding = { sources: [], queries: [] };
-  try {
-    const response = await client().models.generateContent({
-      model: MODEL,
-      contents: researchPrompt(analysis, rows),
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        tools: [{ googleSearch: {} }],
-        temperature: 0.2,
-      },
-    });
-    await recordUsage({ requestId, stage: "research", model: MODEL, response, groundedSearch: true });
-    grounding = groundingSources(response);
-    researched = await generateStructured(researchExtractPrompt(analysis, response.text), researchSchema, {
-      requestId,
-      stage: "extraction",
-    });
-  } catch (error) {
-    console.error("price research failed:", error.message);
+  const userAskedForResearch = /\b(current|today|online|web|research|price|cost|quote|estimate|parts?|how much)\b/i.test(message);
+  const needsGrounding = userAskedForResearch || !hasMatchingBenchmark(analysis, rows);
+  if (needsGrounding) {
+    onProgress?.("Searching parts and pricing…");
+    try {
+      const response = await generateStream({
+        model: MODEL,
+        contents: researchPrompt(analysis, rows),
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          tools: [{ googleSearch: {} }],
+          temperature: 0.2,
+        },
+      }, requestId, "research");
+      await recordUsage({ requestId, stage: "research", model: MODEL, response, groundedSearch: true });
+      const groundingStartedAt = performance.now();
+      grounding = groundingSources(response);
+      console.info(`[chat ${requestId}] grounding metadata=${Math.round(performance.now() - groundingStartedAt)}ms`);
+      onProgress?.("Drafting the estimate…");
+      researched = await generateStructured(researchExtractPrompt(analysis, response.text), researchSchema, {
+        requestId,
+        stage: "extraction",
+      });
+    } catch (error) {
+      console.error(`[chat ${requestId}] research failed: ${error.message}`);
+    }
+  } else {
+    onProgress?.("Preparing the benchmark-based estimate…");
   }
 
   const fallbackItems = analysis.repairs
     .map((item) => ({
-      item: text(item.operation, "Repair work"),
+      item: [text(item.part), text(item.operation, "Repair work")].filter(Boolean).join(" — "),
       minUsd: num(item.min_usd),
       maxUsd: num(item.max_usd),
     }))
